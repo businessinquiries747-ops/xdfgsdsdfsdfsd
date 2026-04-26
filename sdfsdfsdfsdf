@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="sr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Recenzije</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  select { background-image: none; }
+</style>
+</head>
+<body class="bg-white text-[#111]">
+<div class="max-w-[1440px] mx-auto px-4 sm:px-6 py-8">
+  <div id="reviews-root"></div>
+</div>
+
+<script>
+/* ====== KONFIGURACIJA ====== */
+const IMAGE_BASE_URL = "/uploads/";
+const LIKE_ENDPOINT = "/like-comment";
+
+/* ====== PODACI ====== */
+const komentari = [
+  { ime: "Marko M.", datum: "26. April 2026.", ocena: 4, tekst: "dfsdfsdfsdfsdfsdfsdfsd", images: null, likes: null, avatar: "M" },
+  { ime: "Marko M.", datum: "26. April 2026.", ocena: 4, tekst: "sdfsdfsdfsdfsdfsdfsds", images: '["1777205583_69ee014f8437d.jpg","1777205583_69ee014f89bdb.jpg"]', likes: null, avatar: "M" },
+  { ime: "Marko M.", datum: "26. April 2026.", ocena: 4, tekst: "sdsdfsdfsdfsdfsdfsdfsdfsfsdfs", images: '["1777206063_69ee032f47864.jpg","1777206063_69ee032f47cc1.jpg", "1777206063_69ee032f47864.jpg", "1777206063_69ee032f47864.jpg", "1777206063_69ee032f47864.jpg"]', likes: null, avatar: "M" },
+  { ime: "Marko M.", datum: "26. April 2026.", ocena: 4, tekst: "asdasdasdasdasdasdasdas", images: '["Teleskopske Aluminijumske Merdevine 3,8m_69ee03645e510.jpg"]', likes: null, avatar: "M" },
+  { ime: "Marko M.", datum: "26. April 2026.", ocena: 5, tekst: "dfgdfgdfgdfgdfgdfgdfgd", images: "[]", likes: null, avatar: "M" },
+  { ime: "Marko M.", datum: "26. April 2026.", ocena: 5, tekst: "fvdfgdfgdgfdfgdfgdfgdfgdf", images: '["Teleskopske Aluminijumske Merdevine 3,8m _69ee3b3111be7.jpg"]', likes: null, avatar: "M" },
+  { ime: "Marko M.", datum: "26. April 2026.", ocena: 1, tekst: "sdfsdfsdfsdfsdfsdfsdfsf", images: '["Teleskopske Aluminijumske Merdevine 3,8m _69ee3c5a31001.jpg"]', likes: null, avatar: "M" },
+  { ime: "Marko M.", datum: "26. April 2026.", ocena: 1, tekst: "sdfsdfsdfsdfsdfsdfsdfds", images: "[]", likes: null, avatar: "M" },
+  { ime: "Marko M.", datum: "26. April 2026.", ocena: 1, tekst: "asdasdasdasdasdadasdasasdad", images: "[]", likes: null, avatar: "M" },
+  { ime: "Marko M.", datum: "26. April 2026.", ocena: 1, tekst: "sdfsdfsdfsdfsdfsdfsdfsdf", images: "[]", likes: null, avatar: "M" },
+  { ime: "Marko M.", datum: "26. April 2026.", ocena: 1, tekst: "fsdfsdfsdfsdfsdfsdfsdfsd", images: "[]", likes: null, avatar: "M" },
+];
+
+const MONTHS = {
+  januar:0, februar:1, mart:2, april:3, maj:4, jun:5, jul:6, avgust:7,
+  septembar:8, oktobar:9, novembar:10, decembar:11,
+  january:0, february:1, march:2, may:4, june:5, july:6, august:7,
+  september:8, october:9, november:10, december:11
+};
+
+function parseImages(raw){
+  if(!raw) return [];
+  try {
+    const arr = JSON.parse(raw);
+    if(!Array.isArray(arr)) return [];
+    return arr.filter(f => typeof f === "string" && f.length).map(f => IMAGE_BASE_URL + encodeURI(f));
+  } catch { return []; }
+}
+function parseDate(s){
+  const m = s.match(/(\d+)\.\s*([A-Za-zčćžšđČĆŽŠĐ]+)\s+(\d{4})/);
+  if(!m) return 0;
+  const idx = MONTHS[m[2].toLowerCase()];
+  if(idx === undefined) return 0;
+  return new Date(parseInt(m[3],10), idx, parseInt(m[1],10)).getTime();
+}
+
+const REVIEWS = komentari.map((c, i) => ({
+  id: i + 1,
+  initial: c.avatar,
+  name: c.ime,
+  date: c.datum,
+  dateValue: parseDate(c.datum) || (Date.now() - i * 1000),
+  rating: c.ocena,
+  title: "",
+  body: c.tekst,
+  photos: parseImages(c.images),
+  helpfulCount: c.likes ?? 0,
+}));
+
+/* ====== STANJE ====== */
+const state = {
+  filter: "all",
+  sort: "newest",
+  votes: {},          // id -> "up" | "down" | null
+  reportSent: new Set(),
+  reportTarget: null,
+  reportReason: "",
+  lightbox: null,     // { photos, index, reviewer }
+};
+
+const FILTER_LABELS = {
+  all: "Sve recenzije",
+  photos: "Sa fotografijama",
+  five: "5 zvezdica",
+  critiques: "Kritike",
+};
+const SORT_OPTIONS = [
+  { value: "newest", label: "Najnovije" },
+  { value: "helpful", label: "Najkorisnije" },
+  { value: "highest", label: "Najviša ocena" },
+  { value: "lowest", label: "Najniža ocena" },
+];
+
+function applyFilter(list, key){
+  if(key === "photos") return list.filter(r => r.photos.length > 0);
+  if(key === "five") return list.filter(r => r.rating === 5);
+  if(key === "critiques") return list.filter(r => r.rating <= 3);
+  return list.slice();
+}
+function applySort(list, key){
+  const out = list.slice();
+  if(key === "newest") out.sort((a,b) => b.dateValue - a.dateValue);
+  else if(key === "helpful") out.sort((a,b) => b.helpfulCount - a.helpfulCount);
+  else if(key === "highest") out.sort((a,b) => b.rating - a.rating);
+  else if(key === "lowest") out.sort((a,b) => a.rating - b.rating);
+  return out;
+}
+
+/* ====== SVG IKONICE ====== */
+const SVG = {
+  star: (filled) => `<svg width="14" height="14" viewBox="0 0 24 24" fill="${filled?'#F2C862':'none'}" stroke="${filled?'#F2C862':'#CCC'}" stroke-width="1.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>`,
+  smallStar: `<svg width="11" height="11" viewBox="0 0 24 24" fill="#F2C862" stroke="#F2C862" stroke-width="1" class="shrink-0"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>`,
+  summaryStar: `<svg width="16" height="16" viewBox="0 0 24 24" fill="#F2C862" stroke="#F2C862" stroke-width="1.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>`,
+  verified: `<span class="inline-flex items-center gap-1 text-[12px] font-semibold text-[#16a34a] bg-[#F0FFF4] border border-[#BBF7D0] rounded-full pl-1 pr-2 py-[2px]"><span class="w-3.5 h-3.5 rounded-full bg-[#16a34a] flex items-center justify-center"><svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg></span>Verifikovan kupac</span>`,
+  filterIcon: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon></svg>`,
+  sortIcon: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#888" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"><path d="M3 6h18"></path><path d="M7 12h10"></path><path d="M11 18h2"></path></svg>`,
+  chevronDown: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#888" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"><polyline points="6 9 12 15 18 9"></polyline></svg>`,
+  searchIcon: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#888" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>`,
+  reset: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>`,
+  box: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path></svg>`,
+  truck: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="3" width="15" height="13"></rect><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"></polygon><circle cx="5.5" cy="18.5" r="2.5"></circle><circle cx="18.5" cy="18.5" r="2.5"></circle></svg>`,
+  expand: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"></path><path d="M9 21H3v-6"></path><path d="M21 3l-7 7"></path><path d="M3 21l7-7"></path></svg>`,
+  thumbUp: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"></path></svg>`,
+  thumbDown: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"></path></svg>`,
+  flag: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path><line x1="4" y1="22" x2="4" y2="15"></line></svg>`,
+  close: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>`,
+  prev: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>`,
+  next: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>`,
+};
+
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" })[c]);
+}
+
+/* ====== RENDER ====== */
+function starRow(count){
+  let html = '<div class="flex gap-[2px]">';
+  for(let i = 0; i < 5; i++) html += SVG.star(i < count);
+  return html + '</div>';
+}
+
+function ratingBar(rating, percent){
+  return `<div class="flex items-center gap-3">
+    <span class="text-[13px] font-semibold text-[#666] w-2 shrink-0">${rating}</span>
+    ${SVG.smallStar}
+    <div class="flex-1 h-[7px] bg-[#F5F0E0] rounded-full overflow-hidden">
+      <div class="h-full bg-[#F2C862] rounded-full" style="width:${percent}%"></div>
+    </div>
+    <span class="text-[13px] text-[#888] w-9 text-right shrink-0 tabular-nums">${percent}%</span>
+  </div>`;
+}
+
+function photosBlock(r){
+  if(r.photos.length === 0) return "";
+  const header = `<div class="flex items-center gap-2 mb-2.5">
+      <span class="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#666]">Fotografije kupca</span>
+      <span class="text-[12px] text-[#999] font-medium">· ${r.photos.length}</span>
+    </div>`;
+  if(r.photos.length === 3){
+    const main = `<button type="button" data-action="lightbox" data-rid="${r.id}" data-idx="0" class="group relative overflow-hidden bg-[#F4F4F4] h-full w-full" aria-label="Slika 1 od ${escapeHtml(r.name)}">
+      <img src="${escapeHtml(r.photos[0])}" alt="Slika 1 od ${escapeHtml(r.name)}" class="absolute inset-0 w-full h-full object-cover transition-transform duration-700 group-hover:scale-[1.06]" />
+      <div class="absolute inset-0 bg-gradient-to-t from-[rgba(0,0,0,0.5)] via-transparent to-transparent"></div>
+      <span class="absolute bottom-3 left-3 inline-flex items-center gap-1.5 bg-white text-[#111] text-[12px] font-bold uppercase tracking-wide px-2.5 py-1 rounded-full shadow-sm">
+        <span class="w-1.5 h-1.5 rounded-full bg-[#E8192C]"></span>Verifikovano
+      </span>
+      <span class="absolute bottom-3 right-3 w-9 h-9 rounded-full bg-white flex items-center justify-center shadow-sm group-hover:bg-[#E8192C] transition-colors">
+        <span class="text-[#111] group-hover:text-white transition-colors">${SVG.expand}</span>
+      </span>
+    </button>`;
+    const side = [1,2].map(i => `<button type="button" data-action="lightbox" data-rid="${r.id}" data-idx="${i}" class="group relative overflow-hidden bg-[#F4F4F4] aspect-square w-full" aria-label="Slika ${i+1} od ${escapeHtml(r.name)}">
+      <img src="${escapeHtml(r.photos[i])}" alt="Slika ${i+1} od ${escapeHtml(r.name)}" class="absolute inset-0 w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.07]" />
+      <div class="absolute inset-0 bg-[rgba(0,0,0,0)] group-hover:bg-[rgba(0,0,0,0.18)] transition-colors duration-300"></div>
+    </button>`).join("");
+    return `<div class="mt-5">${header}<div class="grid grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] gap-2.5 max-w-[640px] items-stretch">${main}<div class="flex flex-col gap-2.5">${side}</div></div></div>`;
+  }
+  if(r.photos.length === 5){
+    const main = `<button type="button" data-action="lightbox" data-rid="${r.id}" data-idx="0" class="group relative overflow-hidden bg-[#F4F4F4] h-full w-full" aria-label="Slika 1 od ${escapeHtml(r.name)}">
+      <img src="${escapeHtml(r.photos[0])}" alt="Slika 1 od ${escapeHtml(r.name)}" class="absolute inset-0 w-full h-full object-cover transition-transform duration-700 group-hover:scale-[1.06]" />
+      <div class="absolute inset-0 bg-gradient-to-t from-[rgba(0,0,0,0.5)] via-transparent to-transparent"></div>
+      <span class="absolute bottom-3 left-3 inline-flex items-center gap-1.5 bg-white text-[#111] text-[12px] font-bold uppercase tracking-wide px-2.5 py-1 rounded-full shadow-sm">
+        <span class="w-1.5 h-1.5 rounded-full bg-[#E8192C]"></span>Verifikovano
+      </span>
+      <span class="absolute bottom-3 right-3 w-9 h-9 rounded-full bg-white flex items-center justify-center shadow-sm group-hover:bg-[#E8192C] transition-colors">
+        <span class="text-[#111] group-hover:text-white transition-colors">${SVG.expand}</span>
+      </span>
+    </button>`;
+    const side = [1,2,3,4].map(i => `<button type="button" data-action="lightbox" data-rid="${r.id}" data-idx="${i}" class="group relative overflow-hidden bg-[#F4F4F4] aspect-square w-full" aria-label="Slika ${i+1} od ${escapeHtml(r.name)}">
+      <img src="${escapeHtml(r.photos[i])}" alt="Slika ${i+1} od ${escapeHtml(r.name)}" class="absolute inset-0 w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.07]" />
+      <div class="absolute inset-0 bg-[rgba(0,0,0,0)] group-hover:bg-[rgba(0,0,0,0.18)] transition-colors duration-300"></div>
+    </button>`).join("");
+    return `<div class="mt-5">${header}<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-w-[760px]"><div class="aspect-square relative">${main}</div><div class="grid grid-cols-2 grid-rows-2 gap-2.5">${side}</div></div></div>`;
+  }
+  const tiles = r.photos.map((src, i) => `<button type="button" data-action="lightbox" data-rid="${r.id}" data-idx="${i}" class="group relative overflow-hidden bg-[#F4F4F4] aspect-square" aria-label="Slika ${i+1} od ${escapeHtml(r.name)}">
+    <img src="${escapeHtml(src)}" alt="Slika ${i+1} od ${escapeHtml(r.name)}" class="absolute inset-0 w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.07]" />
+    <div class="absolute inset-0 bg-[rgba(0,0,0,0)] group-hover:bg-[rgba(0,0,0,0.18)] transition-colors duration-300"></div>
+  </button>`).join("");
+  return `<div class="mt-5">${header}<div class="grid grid-cols-2 gap-2.5 max-w-[520px]">${tiles}</div></div>`;
+}
+
+function reviewItem(r){
+  const vote = state.votes[r.id] || null;
+  const upBtn = `<button type="button" data-action="vote" data-rid="${r.id}" data-vote="up" class="inline-flex items-center gap-1.5 text-[13px] font-medium rounded-full px-3 py-1 transition-colors whitespace-nowrap border ${vote === "up" ? "text-[#16a34a] bg-[#F0FFF4] border-[#BBF7D0]" : "text-[#555] bg-white border-[#E5E5E5] hover:border-[#999] hover:bg-[#FAFAFA]"}">
+    ${SVG.thumbUp}Korisno (${r.helpfulCount + (vote === "up" ? 1 : 0)})
+  </button>`;
+  const downBtn = `<button type="button" data-action="vote" data-rid="${r.id}" data-vote="down" class="inline-flex items-center gap-1.5 text-[13px] font-medium rounded-full px-3 py-1 transition-colors whitespace-nowrap border ${vote === "down" ? "text-[#E8192C] bg-[#FFF5F5] border-[#FECACA]" : "text-[#555] bg-white border-[#E5E5E5] hover:border-[#999] hover:bg-[#FAFAFA]"}">
+    ${SVG.thumbDown}Nije korisno
+  </button>`;
+  const sent = state.reportSent.has(r.id);
+  const reportBtn = `<button type="button" data-action="report" data-rid="${r.id}" ${sent ? "disabled" : ""} class="hidden sm:inline-flex sm:ml-auto text-[13px] text-[#999] hover:text-[#E8192C] transition-colors items-center gap-1 self-start sm:self-auto whitespace-nowrap disabled:opacity-50 disabled:cursor-default disabled:hover:text-[#999]">
+    ${SVG.flag}${sent ? "Prijavljeno" : "Prijavi"}
+  </button>`;
+  return `<div class="flex gap-3.5 sm:gap-5 py-7 sm:py-9 first:pt-0">
+    <div class="shrink-0 w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-gradient-to-br from-[#E8192C] to-[#B8101F] flex items-center justify-center text-white text-[15px] sm:text-[16px] font-bold ring-2 ring-white">${escapeHtml(r.initial)}</div>
+    <div class="flex-1 min-w-0">
+      <div class="flex flex-wrap items-center gap-x-2 gap-y-1 mb-1.5">
+        <span class="text-[15px] font-bold text-[#111]">${escapeHtml(r.name)}</span>
+        ${SVG.verified}
+        <span class="text-[13px] text-[#999]">·</span>
+        <span class="text-[13px] text-[#999]">${escapeHtml(r.date)}</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-2 mb-2">
+        ${starRow(r.rating)}
+        <span class="text-[13px] font-semibold text-[#666]">${r.rating.toFixed(1)}</span>
+      </div>
+      ${r.title ? `<h4 class="text-[16px] font-bold text-[#111] mb-2">${escapeHtml(r.title)}</h4>` : ""}
+      <p class="text-[15px] text-[#444] leading-[1.65]">${escapeHtml(r.body)}</p>
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-1 mt-3 text-[13px] text-[#888]">
+        <span class="inline-flex items-center gap-1.5">${SVG.box}Kupljeno: ovaj proizvod</span>
+        <span class="inline-flex items-center gap-1.5">${SVG.truck}Dostavljeno za 2 dana</span>
+      </div>
+      ${photosBlock(r)}
+      <div class="flex flex-col sm:flex-row sm:items-center sm:flex-wrap gap-x-3 gap-y-2.5 mt-5 pt-3">
+        <span class="text-[13px] text-[#888] sm:mr-1">Da li vam je ova recenzija pomogla?</span>
+        <div class="flex items-center flex-wrap gap-2">${upBtn}${downBtn}</div>
+        ${reportBtn}
+      </div>
+    </div>
+  </div>`;
+}
+
+function summaryBlock(){
+  const avg = REVIEWS.reduce((s,r) => s + r.rating, 0) / REVIEWS.length;
+  const total = REVIEWS.length;
+  const pct = {1:0,2:0,3:0,4:0,5:0};
+  for(const r of REVIEWS) pct[r.rating]++;
+  for(const k of Object.keys(pct)) pct[k] = Math.round((pct[k] / total) * 100);
+  return `<div class="mb-8 grid grid-cols-1 sm:grid-cols-[auto_1fr] gap-6 sm:gap-10 items-center pb-8 border-b border-dashed border-[#D8D8D8]">
+    <div class="text-center sm:text-left sm:pr-10">
+      <div class="flex items-center justify-center sm:justify-start gap-2 mb-1">
+        <span class="text-[44px] font-bold text-[#111] leading-none">${avg.toFixed(1)}</span>
+        <span class="text-[18px] text-[#888] font-medium">/ 5</span>
+      </div>
+      <div class="flex justify-center sm:justify-start mb-2 gap-[2px]">${SVG.summaryStar.repeat(5)}</div>
+      <p class="text-[13px] text-[#888]">Na osnovu ${total} recenzija</p>
+    </div>
+    <div class="flex flex-col gap-[7px] w-full">
+      ${[5,4,3,2,1].map(n => ratingBar(n, pct[n])).join("")}
+    </div>
+  </div>`;
+}
+
+function controls(){
+  const counts = {
+    all: REVIEWS.length,
+    photos: REVIEWS.filter(r => r.photos.length > 0).length,
+    five: REVIEWS.filter(r => r.rating === 5).length,
+    critiques: REVIEWS.filter(r => r.rating <= 3).length,
+  };
+  const sortOptions = SORT_OPTIONS.map(o => `<option value="${o.value}" ${state.sort === o.value ? "selected" : ""}>${o.label}</option>`).join("");
+  const buttons = ["all","photos","five","critiques"].map(k => {
+    const active = state.filter === k;
+    return `<button type="button" data-action="filter" data-key="${k}" class="text-[13px] font-medium px-4 py-2 rounded-full transition-all inline-flex items-center gap-2 border ${active ? "bg-[#111] text-white border-[#111] shadow-sm" : "bg-white text-[#555] border-[#E5E5E5] hover:border-[#111] hover:text-[#111]"}">
+      ${FILTER_LABELS[k]} <span class="text-[11px] font-semibold px-1.5 py-px rounded-full min-w-[20px] text-center ${active ? "bg-white/20 text-white" : "bg-[#F5F5F5] text-[#777]"}">${counts[k]}</span>
+    </button>`;
+  }).join("");
+  return `<div class="mb-6">
+    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4 mb-3">
+      <div class="flex items-center gap-2 text-[13px] uppercase tracking-[0.08em] text-[#999] font-semibold">
+        ${SVG.filterIcon}<span>Filtriraj recenzije</span>
+      </div>
+      <div class="relative w-full sm:w-auto">
+        <select data-action="sort" class="appearance-none w-full sm:w-auto text-[13px] font-medium text-[#111] bg-white border border-[#E5E5E5] rounded-[8px] pl-9 pr-9 py-2 cursor-pointer hover:border-[#111] transition-colors focus:outline-none focus:border-[#111]">${sortOptions}</select>
+        ${SVG.sortIcon}${SVG.chevronDown}
+      </div>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">${buttons}</div>
+  </div>`;
+}
+
+function emptyState(){
+  return `<div class="border border-dashed border-[#E5E5E5] py-10 px-6 mb-8 mt-6 flex flex-col items-center text-center">
+    <div class="w-12 h-12 flex items-center justify-center mb-3 bg-[#F5F5F5]">${SVG.searchIcon}</div>
+    <h3 class="text-[15px] font-bold text-[#111] mb-1">Nema recenzija u ovom filteru</h3>
+    <p class="text-[13.5px] text-[#888] max-w-[360px] leading-[1.5] mb-4">Trenutno nema recenzija koje odgovaraju izabranom filteru. Pokušajte sa drugim filterom.</p>
+    <button type="button" data-action="filter" data-key="all" class="text-[13px] font-semibold text-[#E8192C] hover:text-[#c8111f] transition-colors inline-flex items-center gap-1.5">${SVG.reset}Resetuj filter</button>
+  </div>`;
+}
+
+function lightboxHtml(){
+  if(!state.lightbox) return "";
+  const { photos, index, reviewer } = state.lightbox;
+  const many = photos.length > 1;
+  return `<div data-action="lightbox-close" class="fixed inset-0 z-[100] bg-black/90 flex items-center justify-center" role="dialog" aria-modal="true">
+    <button type="button" data-action="lightbox-close-btn" class="absolute top-4 right-4 w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors" aria-label="Zatvori">${SVG.close}</button>
+    <div class="absolute top-4 left-4 text-white text-[13px] font-medium">${escapeHtml(reviewer)} · ${index+1} / ${photos.length}</div>
+    ${many ? `<button type="button" data-action="lightbox-prev" class="absolute left-4 sm:left-6 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors" aria-label="Prethodna slika">${SVG.prev}</button>` : ""}
+    <img data-stop="1" src="${escapeHtml(photos[index])}" alt="Slika ${index+1} od ${escapeHtml(reviewer)}" class="max-w-[92vw] max-h-[88vh] object-contain select-none" />
+    ${many ? `<button type="button" data-action="lightbox-next" class="absolute right-4 sm:right-6 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors" aria-label="Sledeća slika">${SVG.next}</button>` : ""}
+  </div>`;
+}
+
+function reportModalHtml(){
+  if(!state.reportTarget) return "";
+  const reasons = ["Neprimeren ili uvredljiv sadržaj","Spam ili reklama","Lažna recenzija","Nije vezano za proizvod","Drugi razlog"];
+  const radios = reasons.map(reason => `<label class="flex items-center gap-2.5 text-[13.5px] text-[#333] cursor-pointer">
+    <input type="radio" name="report-reason" value="${escapeHtml(reason)}" ${state.reportReason === reason ? "checked" : ""} class="w-4 h-4 accent-[#E8192C] cursor-pointer" data-action="report-reason" />
+    ${escapeHtml(reason)}
+  </label>`).join("");
+  const submitDisabled = !state.reportReason;
+  return `<div data-action="report-close" class="fixed inset-0 z-[100] bg-black/40 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+    <div data-stop="1" class="bg-white rounded-[12px] shadow-xl w-full max-w-[420px] p-6">
+      <div class="flex items-start justify-between mb-1">
+        <h3 class="text-[18px] font-bold text-[#111]">Prijavi recenziju</h3>
+        <button type="button" data-action="report-close-btn" class="text-[#999] hover:text-[#111] transition-colors -mt-1 -mr-1" aria-label="Zatvori">${SVG.close}</button>
+      </div>
+      <p class="text-[13.5px] text-[#666] mb-5">Recenzija od <span class="font-semibold text-[#111]">${escapeHtml(state.reportTarget.name)}</span></p>
+      <p class="text-[13.5px] font-bold text-[#111] mb-3">Razlog prijave</p>
+      <div class="flex flex-col gap-2.5 mb-6">${radios}</div>
+      <div class="flex items-center justify-end gap-3">
+        <button type="button" data-action="report-close-btn" class="text-[13px] font-medium text-[#666] hover:text-[#111] px-3 py-2 transition-colors">Otkaži</button>
+        <button type="button" data-action="report-submit" ${submitDisabled ? "disabled" : ""} class="text-[13px] font-semibold text-white bg-[#E8192C] hover:bg-[#c8111f] rounded-[8px] px-4 py-2 transition-colors disabled:bg-[#F5A3AC] disabled:cursor-not-allowed">Pošalji prijavu</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function render(){
+  const visible = applySort(applyFilter(REVIEWS, state.filter), state.sort);
+  const list = visible.length === 0 ? emptyState() : visible.map(reviewItem).join("");
+  document.getElementById("reviews-root").innerHTML =
+    summaryBlock() +
+    controls() +
+    `<div class="flex flex-col divide-y divide-[#EEE] mb-8 mt-10 sm:mt-12">${list}</div>` +
+    lightboxHtml() +
+    reportModalHtml();
+  document.body.style.overflow = (state.lightbox || state.reportTarget) ? "hidden" : "";
+}
+
+/* ====== AKCIJE ====== */
+function toggleVote(id, vote){
+  const cur = state.votes[id] || null;
+  const next = cur === vote ? null : vote;
+  state.votes[id] = next;
+  if(vote === "up" && next === "up"){
+    fetch(LIKE_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ commentId: id }),
+    }).catch(() => {});
+  }
+  render();
+}
+
+function openLightbox(rid, index){
+  const r = REVIEWS.find(x => x.id === rid);
+  if(!r) return;
+  state.lightbox = { photos: r.photos, index, reviewer: r.name };
+  render();
+}
+function closeLightbox(){ state.lightbox = null; render(); }
+function prevPhoto(){ if(!state.lightbox) return; const n = state.lightbox.photos.length; state.lightbox.index = (state.lightbox.index - 1 + n) % n; render(); }
+function nextPhoto(){ if(!state.lightbox) return; const n = state.lightbox.photos.length; state.lightbox.index = (state.lightbox.index + 1) % n; render(); }
+
+function openReport(rid){
+  const r = REVIEWS.find(x => x.id === rid);
+  if(!r || state.reportSent.has(rid)) return;
+  state.reportTarget = r;
+  state.reportReason = "";
+  render();
+}
+function closeReport(){ state.reportTarget = null; state.reportReason = ""; render(); }
+function submitReport(){
+  if(!state.reportTarget || !state.reportReason) return;
+  state.reportSent.add(state.reportTarget.id);
+  state.reportTarget = null;
+  state.reportReason = "";
+  render();
+}
+
+/* ====== EVENT DELEGACIJA ====== */
+document.addEventListener("click", (e) => {
+  const target = e.target.closest("[data-action]");
+  // klik van modala/lightboxa
+  if(!target){
+    return;
+  }
+  const stopEl = e.target.closest("[data-stop]");
+  const action = target.dataset.action;
+
+  if(action === "filter"){ state.filter = target.dataset.key; render(); return; }
+  if(action === "vote"){ toggleVote(parseInt(target.dataset.rid,10), target.dataset.vote); return; }
+  if(action === "report"){ openReport(parseInt(target.dataset.rid,10)); return; }
+  if(action === "report-close" && !stopEl){ closeReport(); return; }
+  if(action === "report-close-btn"){ closeReport(); return; }
+  if(action === "report-submit"){ submitReport(); return; }
+  if(action === "lightbox"){ openLightbox(parseInt(target.dataset.rid,10), parseInt(target.dataset.idx,10)); return; }
+  if(action === "lightbox-close" && !stopEl){ closeLightbox(); return; }
+  if(action === "lightbox-close-btn"){ closeLightbox(); return; }
+  if(action === "lightbox-prev"){ prevPhoto(); return; }
+  if(action === "lightbox-next"){ nextPhoto(); return; }
+});
+
+document.addEventListener("change", (e) => {
+  const t = e.target;
+  if(t.matches("[data-action='sort']")){ state.sort = t.value; render(); }
+  if(t.matches("[data-action='report-reason']")){ state.reportReason = t.value; render(); }
+});
+
+document.addEventListener("keydown", (e) => {
+  if(state.lightbox){
+    if(e.key === "Escape") closeLightbox();
+    else if(e.key === "ArrowLeft") prevPhoto();
+    else if(e.key === "ArrowRight") nextPhoto();
+  } else if(state.reportTarget && e.key === "Escape"){
+    closeReport();
+  }
+});
+
+render();
+</script>
+</body>
+</html>
